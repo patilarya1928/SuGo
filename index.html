@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#c62828">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Sugar Finder">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon.svg">
+<title>Sugar Finder</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<style>
+  :root {
+    --red: #c62828;
+    --red-dark: #8e0000;
+    --bg: #f4f5f7;
+    --card: #ffffff;
+    --text: #1d1d1f;
+    --muted: #5f6368;
+    --green: #2e7d32;
+    --blue: #1565c0;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    height: 100%; margin: 0; overflow: hidden;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: var(--bg); color: var(--text);
+  }
+  body { display: flex; flex-direction: column; }
+
+  header {
+    background: var(--red); color: #fff;
+    padding: calc(12px + env(safe-area-inset-top, 0px)) 16px 12px;
+    display: flex; align-items: center; justify-content: space-between;
+    box-shadow: 0 2px 6px rgba(0,0,0,.25); z-index: 1000;
+  }
+  header h1 { font-size: 20px; margin: 0; font-weight: 700; }
+  #refresh {
+    background: rgba(255,255,255,.2); color: #fff; border: 0;
+    border-radius: 20px; padding: 8px 14px; font-size: 14px; font-weight: 600;
+  }
+
+  #map { flex: 1; min-height: 0; }
+
+  .sheet {
+    background: var(--card); border-radius: 18px 18px 0 0;
+    box-shadow: 0 -4px 16px rgba(0,0,0,.15);
+    padding: 14px 16px calc(16px + env(safe-area-inset-bottom, 0px));
+    z-index: 1000;
+  }
+  .emergency {
+    background: #fff3e0; border-left: 4px solid #ef6c00;
+    padding: 8px 10px; border-radius: 8px; font-size: 13px; color: #6d3b00;
+    margin-bottom: 10px; line-height: 1.35;
+  }
+  #status {
+    font-size: 15px; line-height: 1.4; min-height: 40px; margin: 0 0 12px;
+  }
+  .btn {
+    display: block; width: 100%; border: 0; border-radius: 14px;
+    padding: 15px; font-size: 17px; font-weight: 700; color: #fff;
+    background: var(--red); box-shadow: 0 3px 8px rgba(198,40,40,.35);
+  }
+  .btn:active { background: var(--red-dark); transform: scale(.98); }
+  .legend { display: flex; gap: 14px; margin-top: 10px; font-size: 13px; color: var(--muted); }
+  .dot { display: inline-block; width: 11px; height: 11px; border-radius: 50%; margin-right: 5px; vertical-align: middle; }
+  .g { background: var(--green); } .b { background: var(--blue); }
+
+  .leaflet-popup-content { font-size: 14px; line-height: 1.4; margin: 10px 12px; }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>Sugar Finder</h1>
+  <button id="refresh" type="button">Refresh</button>
+</header>
+
+<div id="map"></div>
+
+<div class="sheet">
+  <div class="emergency">
+    If the person cannot swallow safely or is unresponsive, call 911 now. Do not give food or drink.
+  </div>
+  <p id="status">Finding your location...</p>
+  <button id="sugar" class="btn" type="button">Find nearest sugar</button>
+  <div class="legend">
+    <span><span class="dot g"></span>Store</span>
+    <span><span class="dot b"></span>Pharmacy</span>
+  </div>
+</div>
+
+<script>
+  var map, me, here, searched, busy = false, wantSugar = false, places = [];
+  var layer;
+
+  function say(text) { document.getElementById('status').textContent = text; }
+
+  function safe(text) {
+    var d = document.createElement('div');
+    d.textContent = text || '';
+    return d.innerHTML;
+  }
+
+  function startLocation() {
+    if (!navigator.geolocation) {
+      say('This device cannot share its location. Ask someone near you for sugar.');
+      return;
+    }
+    navigator.geolocation.watchPosition(
+      function (pos) { setLocation(pos.coords.latitude, pos.coords.longitude); },
+      function () { say('Location is blocked. Allow location access for this site, then tap Refresh.'); },
+      { enableHighAccuracy: true, maximumAge: 10000, timeout: 20000 }
+    );
+  }
+
+  function setLocation(lat, lon) {
+    if (!window.L) { say('Map could not load. Check your internet and tap Refresh.'); return; }
+    here = L.latLng(lat, lon);
+    if (!map) {
+      map = L.map('map', { zoomControl: false }).setView(here, 15);
+      L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        maxZoom: 19, attribution: '&copy; OpenStreetMap contributors'
+      }).addTo(map);
+      layer = L.layerGroup().addTo(map);
+      me = L.circleMarker(here, { color: '#d50000', radius: 9, fillOpacity: 1 }).addTo(map);
+    }
+    me.setLatLng(here);
+    if (!searched || here.distanceTo(searched) > 500) findPlaces();
+  }
+
+  function findPlaces() {
+    if (!here || busy) return;
+    busy = true;
+    var from = here;
+    say('Searching for places near you...');
+    var around = '(around:2500,' + from.lat + ',' + from.lng + ');';
+    var query = '[out:json][timeout:25];(nwr[amenity=pharmacy]' + around +
+      'nwr[shop~"^(convenience|supermarket)$"]' + around + ');out center;';
+    fetch('https://overpass-api.de/api/interpreter',
+        { method: 'POST', body: new URLSearchParams({ data: query }) })
+      .then(function (r) { if (!r.ok) throw new Error(); return r.json(); })
+      .then(function (json) { searched = from; draw(json.elements); busy = false; })
+      .catch(function () {
+        busy = false;
+        say('Could not load places. Tap Refresh to try again.');
+      });
+  }
+
+  function draw(elements) {
+    layer.clearLayers();
+    places = elements.map(function (e) {
+      var t = e.tags || {};
+      var pharmacy = t.amenity === 'pharmacy';
+      var spot = L.latLng(e.lat || e.center.lat, e.lon || e.center.lon);
+      var name = t.name || (pharmacy ? 'Pharmacy' : 'Store');
+      var marker = L.circleMarker(spot,
+        { color: pharmacy ? '#1565c0' : '#2e7d32', radius: 9, fillOpacity: 0.85 })
+        .bindPopup('<b>' + safe(name) + '</b><br>' +
+          (pharmacy ? 'Pharmacy (insulin needs a prescription in most cases)' : 'Store: may sell juice or soda') +
+          '<br>Hours: ' + safe(t.opening_hours || 'unknown'))
+        .addTo(layer);
+      return { pharmacy: pharmacy, spot: spot, name: name, marker: marker };
+    });
+    say(places.length ? 'Tap a dot for details. Tap "Find nearest sugar" to go to the closest store.'
+                      : 'No places found within 2.5 km.');
+    if (wantSugar) showNearestSugar();
+  }
+
+  function showNearestSugar() {
+    if (!here) { say('Waiting for your location...'); wantSugar = true; return; }
+    var stores = places.filter(function (p) { return !p.pharmacy; });
+    if (!stores.length) {
+      wantSugar = !searched;
+      say(searched ? 'No store found nearby. Ask someone near you for sugar.'
+                   : 'Still searching. Ask someone near you for sugar now.');
+      return;
+    }
+    wantSugar = false;
+    stores.sort(function (a, b) { return here.distanceTo(a.spot) - here.distanceTo(b.spot); });
+    var n = stores[0];
+    map.setView(n.spot, 16);
+    n.marker.openPopup();
+    say('Nearest store: ' + n.name + ', about ' + Math.round(here.distanceTo(n.spot)) +
+        ' m in a straight line. Check that it is open.');
+  }
+
+  document.getElementById('sugar').onclick = function () {
+    wantSugar = true;
+    if (places.length || searched) showNearestSugar(); else findPlaces();
+  };
+  document.getElementById('refresh').onclick = function () {
+    searched = null;
+    if (here) findPlaces(); else startLocation();
+  };
+
+  startLocation();
+
+  if ('serviceWorker' in navigator && location.protocol === 'https:') {
+    navigator.serviceWorker.register('sw.js').catch(function () {});
+  }
+</script>
+</body>
+</html>
